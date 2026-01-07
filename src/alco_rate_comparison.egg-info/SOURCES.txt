@@ -1,0 +1,16 @@
+README.md
+pyproject.toml
+src/alco/__init__.py
+src/alco/compare.py
+src/alco/excel_io.py
+src/alco/fetch.py
+src/alco/logger.py
+src/alco/main.py
+src/alco/models.py
+src/alco/normalize.py
+src/alco/parse.py
+src/alco_rate_comparison.egg-info/PKG-INFO
+src/alco_rate_comparison.egg-info/SOURCES.txt
+src/alco_rate_comparison.egg-info/dependency_links.txt
+src/alco_rate_comparison.egg-info/requires.txt
+src/alco_rate_comparison.egg-info/top_level.txt

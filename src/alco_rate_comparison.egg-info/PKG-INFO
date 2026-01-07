@@ -1,0 +1,6 @@
+Metadata-Version: 2.4
+Name: alco-rate-comparison
+Version: 0.1.0
+Summary: ALCO rate comparison automation
+Requires-Python: >=3.10
+Requires-Dist: openpyxl>=3.1.2
