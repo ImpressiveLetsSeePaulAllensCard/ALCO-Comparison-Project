@@ -1,1 +1,66 @@
 #define how Excel maps to canonical keys
+# This will help us maintain and parse each column individiually
+
+required_header: "Financial Institution"
+
+# Canonical field definitions
+fields:
+  fixed_rate_Sm:
+    header: "Fixed Rate Second Mortgage"
+  
+  heloc_apr:
+    header: "Home Equity Line of Credit"
+
+  sig_loans:
+    header: "Sig Loans"
+    aliases:
+      - "Signature Loans"
+
+  motorcycle_loans_appt:
+    header: "Motorcycle Loans"
+
+  rec_vehicle_loans_apr:
+    header: "Rec Vehicle Loans"
+    aliases:
+      - "Recreational Vehicle Loans"
+      - "Rec Vehicle (APR)"
+
+  auto_loans_apr:
+    header: "Auto Loans"
+    aliases:
+      - "Auto Loan"
+      - "Auto Loans (APR)"
+
+  mm_2500_apy:
+    header: "$2,500+ MM (APY)"
+    aliases:
+      - "$2,500+ MM"
+      - "$2,500+ Money Market (APY)"
+      - "$2,500+ Money Market"
+
+  mm_10000_apy:
+    header: "$10,000+ MM (APY)"
+    aliases:
+      - "$10,000+ MM"
+      - "$10,000+ Money Market (APY)"
+      - "$10,000+ Money Market"
+
+  mm_25000_apy:
+    header: "$25,000+ MM (APY)"
+    aliases:
+      - "$25,000+ MM"
+
+  mm_50000_apy:
+    header: "$50,000+ MM (APY)"
+    aliases:
+      - "$50,000+ MM"
+
+  mm_100000_apy:
+    header: "$100,000+ MM (APY)"
+    aliases:
+      - "$100,000+ MM"
+
+  mm_250000_apy:
+    header: "$250,000+ MM (APY)"
+    aliases:
+      - "$250,000+ MM"
