@@ -2,183 +2,199 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import requests
-from bs4 import BeautifulSoup
 
-LOAN_URL = "https://www.spaceagefcu.org/loans/personal/loan-rates"
-DEPOSIT_URL = "https://www.spaceagefcu.org/accounts/savings/deposit-rates"
+DEBUG = True
+
+INSTITUTION = "Space Age CU"
+
+# These are the real data sources (LKCS widget endpoints)
+LOAN_WIDGET_URLS = [
+    "https://clients.lk-cs.com/id/62126/custom/rates/?r=631&s=2547&id=62126",
+    "https://clients.lk-cs.com/id/62126/custom/rates/?r=631&s=2548&id=62126",
+]
+DEPOSIT_WIDGET_URLS = [
+    "https://clients.lk-cs.com/id/62126/custom/rates/?r=632&s=0&id=62126",
+    "https://clients.lk-cs.com/id/62126/custom/rates/?r=101&s=295&id=62126",
+    "https://clients.lk-cs.com/id/62126/custom/rates/?r=101&s=296&id=62126",
+]
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "text/html, */*",
+    "Origin": "https://www.spaceagefcu.org",
+}
+
+# Your target keys
+MM_TIERS = {
+    2500: "mm_2500_apy",
+    10000: "mm_10000_apy",
+    25000: "mm_25000_apy",
+    50000: "mm_50000_apy",
+    100000: "mm_100000_apy",
+    250000: "mm_250000_apy",
+}
+
+LOAN_LABELS = {
+    "fixed_rate_second_mortgage_apr": ("fixed", "second", "mortgage"),
+    "heloc_apr": ("home", "equity", "line"),
+    "sig_loans_apr": ("signature",),
+    "motorcycle_loans_apr": ("motorcycle",),
+    "rec_vehicle_loans_apr": ("recreational", "rv"),
+    "auto_loans_apr": ("auto",),
+}
+
+PCT_RE = re.compile(r"(\d{1,2}(?:\.\d{1,4})?)\s*%")
+
+ROW_RE = re.compile(
+    r"<tr[^>]*>\s*(.*?)\s*</tr>",
+    flags=re.I | re.S
+)
+CELL_RE = re.compile(
+    r"<t[dh][^>]*>\s*(.*?)\s*</t[dh]>",
+    flags=re.I | re.S
+)
+
+def dump_debug(name: str, html: str) -> None:
+    if not DEBUG:
+        return
+    out_dir = default_output_path().parent / "_debug_space_age"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / f"{name}.html").write_text(html, encoding="utf-8")
 
 
-def _percent_to_float(text: str) -> Optional[float]:
-    m = re.search(r"(\d+(?:\.\d+)?)\s*%", text or "")
-    return float(m.group(1)) if m else None
-
-
-def _fetch(url: str) -> BeautifulSoup:
-    r = requests.get(
-        url,
-        timeout=25,
-        headers={"User-Agent": "Mozilla/5.0 AlcoRateComparison/1.0"},
-    )
+def fetch_widget_html(url: str, referer: str) -> str:
+    headers = dict(HEADERS)
+    headers["Referer"] = referer
+    r = requests.get(url, headers=headers, timeout=25)
     r.raise_for_status()
-    return BeautifulSoup(r.text, "html.parser")
+    return r.text
 
 
-def scrape_space_age(debug: bool = True) -> Dict[str, Dict[str, float]]:
+def strip_tags(s: str) -> str:
+    s = re.sub(r"<(script|style)[\s\S]*?</\1>", " ", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = re.sub(r"&nbsp;", " ", s, flags=re.I)
+    s = re.sub(r"\s+", " ", s)
+    return s.strip()
+
+
+def parse_first_table_rows(html: str) -> list[list[str]]:
     """
-    Returns:
-      {
-        "Space Age CU": {
-            "auto_loans_apr": 5.70,
-            "fixed_rate_second_mortgage": 7.49,
-            ...
-        }
-      }
+    Very small HTML table parser:
+    - finds all <tr>...</tr>
+    - splits into <td>/<th> cell texts
+    Returns rows as list of cell-text lists.
     """
-    inst_name = "Space Age CU"
-    updates: Dict[str, float] = {}
+    rows: list[list[str]] = []
+    for tr in ROW_RE.findall(html):
+        cells = [strip_tags(c) for c in CELL_RE.findall(tr)]
+        cells = [c for c in cells if c]  # drop empties
+        if cells:
+            rows.append(cells)
+    return rows
 
-    # ---------------- Loan Rates ----------------
-    if debug:
-        print("\nNow visiting Space Age CU (Loan Rates)…")
-        print(f"URL: {LOAN_URL}")
 
-    loan_soup = _fetch(LOAN_URL)
-    loan_text = loan_soup.get_text(" ", strip=True)
+def find_percent(s: str) -> Optional[float]:
+    m = PCT_RE.search(s)
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
 
-    markers = ["Auto Loan", "Fixed Rate Second Mortgage", "APR"]
-    is_static = all(m.lower() in loan_text.lower() for m in markers)
 
-    if debug:
-        print(f"Static HTML check: {'LIKELY STATIC' if is_static else 'MAY BE JS-INJECTED'}")
+def extract_loan_rates_from_rows(rows: list[list[str]]) -> Dict[str, float]:
+    """
+    Matches loan product rows by keyword(s) in first cell (Account Type),
+    and grabs the first percent from the rest of the row.
+    """
+    out: Dict[str, float] = {}
+    for row in rows:
+        label = row[0].lower()
+        rest = " ".join(row[1:])
 
-    loan_table = loan_soup.find("table")
-    if not loan_table:
-        if debug:
-            print("⚠️ No <table> found on Loan Rates page. If you see it in browser, it may be JS-rendered.")
-    else:
-        wanted = {
-            "Auto Loan": "auto_loans_apr",
-            "Fixed Rate Second Mortgage": "fixed_rate_second_mortgage",
-            "Home Equity Line of Credit": "heloc_apr",
-            "Motorcycle Loan": "motorcycle_loans_apr",
-            "Rec. Vehicle": "rec_vehicle_loans_apr",
-            "Signature Loan": "sig_loans_apr",
-        }
-
-        for tr in loan_table.find_all("tr"):
-            cells = tr.find_all(["td", "th"])
-            if len(cells) < 2:
+        for key, kws in LOAN_LABELS.items():
+            if key in out:
                 continue
-            label = cells[0].get_text(" ", strip=True)
-            value = cells[1].get_text(" ", strip=True)
-            if label in wanted:
-                rate = _percent_to_float(value)
-                if debug:
-                    print(f"  {label}: {value} -> {rate}")
+            if all(kw.lower() in label for kw in kws):
+                rate = find_percent(rest) or find_percent(" ".join(row))
                 if rate is not None:
-                    updates[wanted[label]] = rate
-
-    # ---------------- Deposit Rates (Money Market tiers) ----------------
-    if debug:
-        print("\nNow visiting Space Age CU (Deposit Rates)…")
-        print(f"URL: {DEPOSIT_URL}")
-
-    dep_soup = _fetch(DEPOSIT_URL)
-    dep_text = dep_soup.get_text(" ", strip=True)
-
-    dep_markers = ["Money Market", "APY", "$2,500", "$10,000"]
-    dep_static = any(m.lower() in dep_text.lower() for m in dep_markers)
-
-    if debug:
-        print(f"Static HTML check: {'LIKELY STATIC' if dep_static else 'MAY BE JS-INJECTED'}")
-
-    # very simple tier parse: look for rows with "$x,xxx" in first cell and % in later cells
-    tier_map = {
-        2500: "mm_2500_apy",
-        10000: "mm_10000_apy",
-        25000: "mm_25000_apy",
-        50000: "mm_50000_apy",
-        100000: "mm_100000_apy",
-        250000: "mm_250000_apy",
-    }
-
-    found_any_tier = False
-    for table in dep_soup.find_all("table"):
-        for tr in table.find_all("tr"):
-            cells = tr.find_all(["td", "th"])
-            if len(cells) < 2:
-                continue
-
-            left = cells[0].get_text(" ", strip=True)
-            right = " ".join(c.get_text(" ", strip=True) for c in cells[1:])
-
-            m = re.search(r"\$\s*([0-9]{1,3}(?:,[0-9]{3})+)", left)
-            if not m:
-                continue
-
-            amt = int(m.group(1).replace(",", ""))
-            if amt not in tier_map:
-                continue
-
-            rate = _percent_to_float(right)
-            if debug:
-                print(f"  Tier {left}: {right} -> {rate}")
-
-            if rate is not None:
-                updates[tier_map[amt]] = rate
-                found_any_tier = True
-
-    if debug and not found_any_tier:
-        print("⚠️ No MM tiers parsed from <table>. If you see them in browser, they may be JS-rendered.")
-
-    if debug:
-        print("\nThe values for various rates are:")
-        for k in sorted(updates.keys()):
-            print(f"  {k}: {updates[k]}")
-
-    return {inst_name: updates}
+                    out[key] = rate
+    return out
 
 
-def write_scraped_rates_py(scraped: Dict[str, Dict[str, float]], out_path: Path, debug: bool = True) -> None:
+def extract_mm_rates_from_rows(rows: list[list[str]]) -> Dict[str, float]:
     """
-    Writes a python file that defines:
-      SCRAPED_RATES = {...}
-
-    Atomic write (write temp then replace) to avoid partial files.
+    Matches money market tiers by locating the tier number in any cell,
+    then extracting the first percent in the row.
     """
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+    out: Dict[str, float] = {}
+    for row in rows:
+        row_text = " ".join(row)
+        for tier, key in MM_TIERS.items():
+            if key in out:
+                continue
+            if str(tier) in row_text or f"{tier:,}" in row_text:
+                rate = find_percent(row_text)
+                if rate is not None:
+                    out[key] = rate
+    return out
 
-    # Stable ordering for readability
-    lines = []
-    lines.append("# Auto-generated by Space Age scraper. Do not edit by hand.\n")
-    lines.append("SCRAPED_RATES = {\n")
-    for inst in sorted(scraped.keys()):
+
+def write_rates_py(path: Path, scraped: Dict[str, Dict[str, float]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# Auto-generated by Space Age scraper. Do not edit by hand.\n", "SCRAPED_RATES = {\n"]
+    for inst, rates in scraped.items():
         lines.append(f'    "{inst}": {{\n')
-        inner = scraped[inst]
-        for key in sorted(inner.keys()):
-            lines.append(f'        "{key}": {inner[key]:.2f},\n')
+        for k in sorted(rates):
+            lines.append(f"        {k!r}: {rates[k]:.2f},\n")
         lines.append("    },\n")
     lines.append("}\n")
+    path.write_text("".join(lines), encoding="utf-8")
 
-    tmp_path.write_text("".join(lines), encoding="utf-8")
-    tmp_path.replace(out_path)
 
-    if debug:
-        print(f"\n✅ Wrote scraped rates to: {out_path}")
+def default_output_path() -> Path:
+    # space_age.py is in: <repo>/src/alco/scrapers/space_age.py
+    # parents[0]=scrapers, [1]=alco, [2]=src, [3]=<repo>
+    repo_root = Path(__file__).resolve().parents[3]
+    return repo_root / "data" / "scraped" / "space_age_rates.py"
+
+
+
+def scrape_space_age() -> Dict[str, Dict[str, float]]:
+    # Fetch + parse loan widget tables
+    loan_rows: list[list[str]] = []
+    for url in LOAN_WIDGET_URLS:
+        html = fetch_widget_html(url, referer="https://www.spaceagefcu.org/loans/personal/loan-rates")
+        loan_rows.extend(parse_first_table_rows(html))
+        
+
+    # Fetch + parse deposit widget tables
+    dep_rows: list[list[str]] = []
+    for url in DEPOSIT_WIDGET_URLS:
+        html = fetch_widget_html(url, referer="https://www.spaceagefcu.org/accounts/savings/deposit-rates")
+        dep_rows.extend(parse_first_table_rows(html))
+
+    rates: Dict[str, float] = {}
+    rates.update(extract_loan_rates_from_rows(loan_rows))
+    rates.update(extract_mm_rates_from_rows(dep_rows))
+
+    return {INSTITUTION: rates}
+
+
+def main() -> None:
+    scraped = scrape_space_age()
+    out = default_output_path()
+    write_rates_py(out, scraped)
+
+    print(f"✅ Wrote scraped rates to: {out}")
+    for k, v in sorted(scraped[INSTITUTION].items()):
+        print(f"  - {k}: {v:.2f}")
 
 
 if __name__ == "__main__":
-    scraped = scrape_space_age(debug=True)
-
-    # Write next to your other module files, e.g. src/alco/scraped_rates.py
-    here = Path(__file__).resolve()
-    project_root = here.parents[3]  # .../src/alco/scrapers -> project root
-
-    out_file = project_root / "data" / "scraped" / "space_age_rates.py"
-
-    write_scraped_rates_py(scraped, out_file, debug=True)
-
+    main()
