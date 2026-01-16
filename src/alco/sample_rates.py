@@ -1,4 +1,5 @@
 # sample_rates.py to test and see if different parsed data results ina  different and update excel sheet
+# Use this as testing for the excel spreadsheet logic
 
 
 SAMPLE_RATES = {
